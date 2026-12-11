@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>直角三角形で正六角形をしきつめよう</title>
+<style>
+:root{--bg:#f6f7f4;--ink:#1d2321;--sub:#5b6461;--line:#d9ddd8;--accent:#c2410c;--front:#f26b3a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:16px max(3vw,14px) 24px}
+h1{font-size:clamp(22px,3vw,28px);margin:0 0 4px;line-height:1.25}
+.lead{margin:0 0 12px;color:var(--sub);font-size:15px}
+#stage{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:10px;touch-action:none;user-select:none;-webkit-user-select:none}
+.bar{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;align-items:center}
+button{font:inherit;font-size:17px;min-height:48px;padding:6px 18px;border-radius:10px;border:2px solid var(--ink);background:#fff;color:var(--ink);cursor:pointer}
+button.main{background:var(--ink);color:#fff}
+button:disabled{opacity:.35;cursor:default}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.sep{flex:1}
+#count{font-size:16px;color:var(--sub);white-space:nowrap}
+#count b{color:var(--ink);font-size:20px}
+#say{min-height:1.6em;margin:10px 2px 0;font-size:17px}
+#say.good{color:#0f6e56}
+#say.hint{color:var(--accent)}
+.piece{cursor:grab}
+.piece.dragging{cursor:grabbing}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>直角三角形で正六角形をしきつめよう</h1>
+  <p class="lead">左の直角三角形をコピーし、移動（ドラッグ）して、正六角形の中にすきまなくならべよう。三角形はドラッグで動かせます（置いた三角形も動かせます）。</p>
+
+  <svg id="stage" viewBox="-560 -220 790 440" aria-label="作業スペース">
+    <defs>
+      <pattern id="back" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="8" height="8" fill="#fff"/>
+        <line x1="0" y1="0" x2="0" y2="8" stroke="#f26b3a" stroke-width="1.4" opacity=".45"/>
+      </pattern>
+    </defs>
+    <polygon id="hex" fill="#fafaf7" stroke="#1d2321" stroke-width="2.5" stroke-linejoin="round"/>
+    <line id="axis" stroke="#c2410c" stroke-width="2" stroke-dasharray="7 6" opacity="0"/>
+    <text id="tplLabel" font-size="17" fill="#5b6461" text-anchor="middle">もとの三角形</text>
+    <g id="layer"></g>
+  </svg>
+
+  <div class="bar">
+    <button id="copy" class="main" type="button">コピー</button>
+    <button id="rotL" type="button" disabled aria-label="左に30度回転">⟲ 30°</button>
+    <button id="rotR" type="button" disabled aria-label="右に30度回転">⟳ 30°</button>
+    <button id="flip" type="button">裏返す</button>
+    <button id="del" type="button" disabled>消す</button>
+    <span class="sep"></span>
+    <span id="count">しきつめた数 <b id="n">0</b> / 12</span>
+  </div>
+  <div class="bar">
+    <button id="undo" type="button" disabled>1つもどす</button>
+    <button id="reset" type="button">はじめから</button>
+  </div>
+  <p id="say" aria-live="polite">「コピー」を押して、三角形をつくろう。</p>
+</main>
+
+<script>
+(() => {
+  const S = Math.sqrt(3), SC = 40, NS = 'http://www.w3.org/2000/svg';
+  const LOCAL = [[0, 0], [0, -2], [2 * S, 0]];
+  const G = [(2 * S) / 3, -2 / 3];
+  const HEX = [[0,4],[2*S,2],[2*S,-2],[0,-4],[-2*S,-2],[-2*S,2]];
+  const HEX_ANCHORS = [[0,0], ...HEX, ...HEX.map((v, i) => { const w = HEX[(i + 1) % 6]; return [(v[0]+w[0])/2, (v[1]+w[1])/2]; })];
+  const TPL_T = [-10.2, 1.4], SPAWN = [-6.6, -2.4], SNAP = 0.8;
+
+  const $ = id => document.getElementById(id);
+  const svg = $('stage'), layer = $('layer'), say = $('say');
+  const sx = x => x * SC, sy = y => -y * SC;
+
+  $('hex').setAttribute('points', HEX.map(v => sx(v[0]) + ',' + sy(v[1])).join(' '));
+  $('tplLabel').setAttribute('x', sx(TPL_T[0]));
+  $('tplLabel').setAttribute('y', sy(TPL_T[1] + 3.1));
+
+  const rot = deg => { const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r); return [c, -s, s, c]; };
+  const mul = (A, B) => [A[0]*B[0]+A[1]*B[2], A[0]*B[1]+A[1]*B[3], A[2]*B[0]+A[3]*B[2], A[2]*B[1]+A[3]*B[3]];
+  const det = M => M[0] * M[3] - M[1] * M[2];
+  const mirror = M => [-M[0], -M[1], M[2], M[3]];
+  const vertsAt = (M, t) => LOCAL.map(v => {
+    const dx = v[0] - G[0], dy = v[1] - G[1];
+    return [t[0] + M[0]*dx + M[1]*dy, t[1] + M[2]*dx + M[3]*dy];
+  });
+  const verts = p => vertsAt(p.M, p.t);
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const cross = (o, a, b) => (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0]);
+  const area = poly => { let a = 0; poly.forEach((p, i) => { const q = poly[(i + 1) % poly.length]; a += p[0]*q[1] - q[0]*p[1]; }); return a / 2; };
+  const ccw = poly => area(poly) < 0 ? poly.slice().reverse() : poly;
+  const clip = (subj, clipP) => {
+    let out = subj;
+    for (let i = 0; i < clipP.length && out.length; i++) {
+      const a = clipP[i], b = clipP[(i + 1) % clipP.length], inp = out; out = [];
+      inp.forEach((p, k) => {
+        const q = inp[(k + 1) % inp.length], pin = cross(a, b, p) >= -1e-9, qin = cross(a, b, q) >= -1e-9;
+        if (pin) out.push(p);
+        if (pin !== qin) {
+          const d1 = cross(a, b, p), d2 = cross(a, b, q), t = d1 / (d1 - d2);
+          out.push([p[0] + (q[0]-p[0]) * t, p[1] + (q[1]-p[1]) * t]);
+        }
+      });
+    }
+    return out;
+  };
+  const overlap = (A, B) => { const c = clip(ccw(A), ccw(B)); return c.length < 3 ? 0 : Math.abs(area(c)); };
+  const insideHex = vs => vs.every(v => HEX.every((a, i) => cross(HEX[(i + 5) % 6], a, v) <= 0.03 * 4));
+  const centroid = vs => [(vs[0][0]+vs[1][0]+vs[2][0])/3, (vs[0][1]+vs[1][1]+vs[2][1])/3];
+
+  let pieces, tpl, selected, placedOrder, spawnN, busy, flipState;
+
+  const placedVerts = () => placedOrder.map(verts);
+  const anchors = () => HEX_ANCHORS.concat(...placedVerts());
+  const fitsHere = vs => insideHex(vs) && placedVerts().every(q => overlap(vs, q) < 0.03);
+  const existsFit = M0 => {
+    const an = anchors();
+    for (let k = 0; k < 12; k++) {
+      const M = mul(rot(30 * k), M0), base = vertsAt(M, [0, 0]);
+      for (const b of base) for (const a of an) {
+        const vs = base.map(v => [v[0] + a[0] - b[0], v[1] + a[1] - b[1]]);
+        if (fitsHere(vs)) return true;
+      }
+    }
+    return false;
+  };
+  const recompute = () => {
+    if (placedOrder.length >= 12) { flipState = 'done'; return; }
+    const front = existsFit(tpl.M);
+    flipState = front ? 'ok' : (existsFit(mirror(tpl.M)) ? 'flip' : 'stuck');
+  };
+
+  const makeEl = p => {
+    const el = document.createElementNS(NS, 'polygon');
+    el.setAttribute('stroke-linejoin', 'round');
+    if (!p.isTpl) el.classList.add('piece');
+    el.addEventListener('pointerdown', e => onDown(e, p));
+    layer.appendChild(el);
+    p.el = el;
+  };
+
+  const paint = p => {
+    p.el.setAttribute('points', verts(p).map(v => sx(v[0]).toFixed(2) + ',' + sy(v[1]).toFixed(2)).join(' '));
+    const back = det(p.M) < 0, sel = p === selected;
+    p.el.setAttribute('fill', back ? 'url(#back)' : '#f26b3a');
+    p.el.setAttribute('fill-opacity', p.isTpl ? '1' : (p.placed ? '.95' : '.8'));
+    p.el.setAttribute('stroke', sel ? '#1d2321' : (back ? '#d9531e' : '#b8461b'));
+    p.el.setAttribute('stroke-width', sel ? 4 : 2);
+  };
+  const paintAll = () => pieces.forEach(paint);
+
+  const refresh = () => {
+    const free = selected && !selected.placed && !selected.isTpl;
+    $('rotL').disabled = $('rotR').disabled = $('del').disabled = !free || busy;
+    $('copy').disabled = busy;
+    $('undo').disabled = placedOrder.length === 0 || busy;
+    $('n').textContent = placedOrder.length;
+    $('flip').disabled = busy;
+  };
+
+  const tell = (msg, kind = '') => { say.textContent = msg; say.className = kind; };
+  const select = p => { selected = p; if (p && !p.isTpl) layer.appendChild(p.el); paintAll(); refresh(); };
+
+  const animate = (dur, step, done) => {
+    busy = true; refresh();
+    const t0 = performance.now();
+    const f = now => {
+      const k = Math.min(1, (now - t0) / dur), e = k < .5 ? 2*k*k : 1 - (-2*k + 2) ** 2 / 2;
+      step(e);
+      if (k < 1) requestAnimationFrame(f); else { busy = false; done && done(); refresh(); }
+    };
+    requestAnimationFrame(f);
+  };
+
+  const reset = () => {
+    layer.innerHTML = '';
+    tpl = { isTpl: true, M: rot(60), t: TPL_T.slice() };
+    pieces = [tpl]; makeEl(tpl);
+    selected = null; placedOrder = []; spawnN = 0; busy = false;
+    $('axis').setAttribute('opacity', 0);
+    recompute(); paintAll(); refresh();
+    tell('「コピー」を押して、三角形をつくろう。');
+  };
+
+  $('copy').addEventListener('click', () => {
+    if (busy) return;
+    const p = { M: tpl.M.slice(), t: tpl.t.slice(), placed: false, turns: 0 };
+    pieces.push(p); makeEl(p); select(p);
+    const off = (spawnN++ % 4) * 0.5, to = [SPAWN[0] + off, SPAWN[1] + off], from = tpl.t.slice();
+    animate(320, e => { p.t = [from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e]; paint(p); });
+    tell('コピーできた！ 回転ボタンで向きを変えて、ドラッグで六角形の中へ動かそう。');
+  });
+
+  const turn = d => {
+    const p = selected;
+    if (!p || p.placed || p.isTpl || busy) return;
+    const M0 = p.M.slice();
+    p.turns += d;
+    animate(220, e => { p.M = mul(rot(30 * d * e), M0); paint(p); }, () => { p.M = mul(rot(30 * d), M0); paint(p); });
+  };
+  $('rotL').addEventListener('click', () => turn(1));
+  $('rotR').addEventListener('click', () => turn(-1));
+
+  $('del').addEventListener('click', () => {
+    const p = selected;
+    if (!p || p.placed || p.isTpl) return;
+    p.el.remove(); pieces = pieces.filter(q => q !== p); select(null);
+    tell('三角形を消しました。');
+  });
+
+  $('flip').addEventListener('click', () => {
+    if (busy) return;
+    const M0 = tpl.M.slice(), x = sx(tpl.t[0]), ys = verts(tpl).map(v => sy(v[1])), ax = $('axis');
+    ax.setAttribute('x1', x); ax.setAttribute('x2', x);
+    ax.setAttribute('y1', Math.min(...ys) - 30); ax.setAttribute('y2', Math.max(...ys) + 30);
+    ax.setAttribute('opacity', 1);
+    animate(900, e => { const s = 1 - 2 * e; tpl.M = [M0[0] * s, M0[1] * s, M0[2], M0[3]]; paint(tpl); }, () => {
+      tpl.M = mirror(M0); paint(tpl); recompute();
+      setTimeout(() => ax.setAttribute('opacity', 0), 900);
+      tell(det(tpl.M) < 0 ? 'もとの三角形を、点線を軸にして裏返したよ（対称移動）。コピーしてならべよう。'
+                           : 'もとの三角形を、点線を軸にして表にもどしたよ（対称移動）。');
+    });
+  });
+
+  const toWorld = e => {
+    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+    return [q.x / SC, -q.y / SC];
+  };
+
+  let drag = null;
+  const onDown = (e, p) => {
+    if (busy) return;
+    if (p.isTpl) { tell('もとの三角形は動かせないよ。「コピー」でコピーをつくろう。', 'hint'); return; }
+    if (p.placed) {
+      p.placed = false; placedOrder = placedOrder.filter(q => q !== p); recompute();
+      tell('置いてあった三角形をとりはずしたよ。動かしたり回転したりできるよ。');
+    }
+    select(p);
+    e.preventDefault();
+    const w = toWorld(e);
+    drag = { p, dx: p.t[0] - w[0], dy: p.t[1] - w[1], id: e.pointerId };
+    p.el.classList.add('dragging');
+    svg.setPointerCapture(e.pointerId);
+  };
+  svg.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const w = toWorld(e);
+    drag.p.t = [Math.max(-13.6, Math.min(5.4, w[0] + drag.dx)), Math.max(-5.2, Math.min(5.2, w[1] + drag.dy))];
+    paint(drag.p);
+  });
+  const endDrag = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const p = drag.p;
+    p.el.classList.remove('dragging');
+    drag = null;
+    tryPlace(p);
+  };
+  svg.addEventListener('pointerup', endDrag);
+  svg.addEventListener('pointercancel', endDrag);
+
+  const tryPlace = p => {
+    const pv = verts(p), an = anchors();
+    let best = null, near = false;
+    pv.forEach(v => an.forEach(a => {
+      const d = dist(v, a);
+      if (d >= SNAP) return;
+      near = true;
+      const T = [a[0] - v[0], a[1] - v[1]], vs = pv.map(q => [q[0] + T[0], q[1] + T[1]]);
+      if (fitsHere(vs) && (!best || d < best.d)) best = { d, T };
+    }));
+    if (best) {
+      const from = p.t.slice(), to = [p.t[0] + best.T[0], p.t[1] + best.T[1]];
+      p.placed = true; placedOrder.push(p);
+      animate(140, e => { p.t = [from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e]; paint(p); }, () => {
+        p.t = to; recompute(); select(null);
+        const deg = ((p.turns * 30) % 360 + 360) % 360;
+        const turnTxt = deg === 0 ? '回転なしで' : deg === 180 ? '180°回転して' : deg < 180 ? `左回りに${deg}°回転して` : `右回りに${360 - deg}°回転して`;
+        const how = (det(p.M) < 0 ? '裏返して、' : '') + turnTxt + '平行移動';
+        const n = placedOrder.length;
+        if (n >= 12) tell(`ぴったり！（${how}） 12個そろって、正六角形がしきつめられた！ 表のままの三角形と裏返した三角形は、どんな位置にならんでいるかな？`, 'good');
+        else if (flipState === 'flip') tell(`ぴったり！（${how}） うーん、のこりの場所は、回転させても ぴったり重ならないみたい。裏返してみたらどうかな？`, 'good');
+        else if (flipState === 'stuck') tell(`ぴったり！（${how}） でも、のこりのすきまには三角形が入らないみたい。ならべ方を変えてみよう。`, 'hint');
+        else tell(`ぴったり！（${how}） しきつめた数：${n}`, 'good');
+      });
+      return;
+    }
+    if (!insideHex([centroid(pv)]) && !near) { tell(''); return; }
+    if (!existsFit(p.M)) {
+      if (existsFit(mirror(p.M))) tell('うーん、回転させても ぴったり重ならないみたい。' + (flipState === 'flip' ? '裏返してみたらどうかな？' : ''), 'hint');
+      else tell('のこりのすきまには三角形が入らないみたい。ならべ方を変えてみよう。', 'hint');
+    } else if (near) tell('ほかの三角形と重なったり、六角形からはみ出したりしているよ。向きや場所を変えてみよう。', 'hint');
+    else tell('もう少し、六角形の角やほかの三角形の角に合わせてみよう。', 'hint');
+  };
+
+  $('undo').addEventListener('click', () => {
+    if (busy || !placedOrder.length) return;
+    const p = placedOrder.pop();
+    p.placed = false;
+    const off = (spawnN++ % 4) * 0.5;
+    p.t = [SPAWN[0] + off, SPAWN[1] + off];
+    recompute(); select(p);
+    tell('最後に置いた三角形をとりはずしたよ。');
+  });
+  $('reset').addEventListener('click', () => { if (!busy) reset(); });
+  svg.addEventListener('pointerdown', e => { if (e.target === svg || e.target.id === 'hex') select(null); });
+
+  reset();
+})();
+</script>
+</body>
+</html>

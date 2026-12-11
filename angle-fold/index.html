@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>角を折ってみよう</title>
+<style>
+:root{--bg:#f6f7f4;--ink:#1d2321;--sub:#5b6461;--line:#d9ddd8;--accent:#c2410c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:16px max(3vw,14px) 24px}
+h1{font-size:clamp(22px,3vw,28px);margin:0 0 4px;line-height:1.25}
+.lead{margin:0 0 12px;color:var(--sub);font-size:15px}
+#appbox{background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;height:520px;display:grid;place-items:center;color:var(--sub)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;align-items:center}
+button{font:inherit;font-size:17px;min-height:48px;padding:6px 22px;border-radius:10px;border:2px solid var(--ink);background:#fff;color:var(--ink);cursor:pointer}
+button.main{background:var(--ink);color:#fff}
+button:disabled{opacity:.35;cursor:default}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#say{font-size:16px;margin-left:6px}
+</style>
+</head>
+<body>
+<main>
+  <h1>角を折ってみよう</h1>
+  <p class="lead">辺 OA が辺 OB に重なるように ∠AOB を折ります。折り目の上に点 P をつけて、もとに戻してみよう。</p>
+  <div id="appbox">GeoGebra を読み込んでいます…（インターネット接続が必要です）</div>
+  <div class="bar">
+    <button id="fold" class="main" type="button">① 折る</button>
+    <button id="back" type="button" disabled>② もどす</button>
+    <button id="reset" type="button">はじめから</button>
+    <span id="say"></span>
+  </div>
+</main>
+
+<script src="https://www.geogebra.org/apps/deployggb.js"></script>
+<script>
+{
+  const box = document.getElementById('appbox');
+  const say = document.getElementById('say');
+  const bFold = document.getElementById('fold'), bBack = document.getElementById('back');
+  let api = null, raf = 0;
+
+  const build = (a) => {
+    const cmd = (s) => { try { a.evalCommand(s); } catch (e) {} };
+    a.newConstruction();
+    a.setAxesVisible(false, false);
+    a.setGridVisible(false);
+    const w = box.clientWidth, h = box.clientHeight, ymin = -1, ymax = 8.4, s = (ymax - ymin) / h;
+    a.setCoordSystem(-1.2, -1.2 + w * s, ymin, ymax);
+
+    cmd('O=(0,0)');
+    cmd('A_0=(8;10°)');                 // 点 A のもとの位置
+    cmd('B=(8;70°)');
+    cmd('t=0');                         // 0：開いている → 1：折った
+    cmd('A=Rotate(A_0,t*60°,O)');       // 折ると A が OB 上へ重なる
+    cmd('a=Ray(O,A)'); cmd('b=Ray(O,B)');
+    cmd('a_0=Ray(O,A_0)');              // 折っている途中のもとの辺（うすく）
+    cmd('W=(8;40°)'); cmd('m=Ray(O,W)'); // 折り目
+    cmd('P=Point(m)'); cmd('SetCoords(P,4.2cos(40°),4.2sin(40°))');
+    cmd('SetConditionToShowObject(a_0,t>0)');
+
+    const col = (n, r, g, b) => a.setColor(n, r, g, b);
+    ['A_0','t','W'].forEach(n => a.setVisible(n, false));
+    ['a','b','a_0','m'].forEach(n => a.setLabelVisible(n, false));
+    col('a', 29, 35, 33); col('b', 29, 35, 33);
+    a.setLineThickness('a', 8); a.setLineThickness('b', 8);
+    col('a_0', 160, 166, 163); a.setLineThickness('a_0', 4); a.setLineStyle('a_0', 1);
+    col('m', 194, 65, 12); a.setLineThickness('m', 5); a.setLineStyle('m', 2);
+    ['O','A','B'].forEach(n => { col(n, 29, 35, 33); a.setPointSize(n, 5); a.setLabelVisible(n, true); });
+    col('P', 194, 65, 12); a.setPointSize('P', 8); a.setLabelVisible('P', true);
+    a.setVisible('m', false); a.setVisible('P', false);   // 折り目と P は折ってから出る
+
+    ['O','A','B','a','b','a_0','m'].forEach(n => a.setFixed(n, true, false));
+    a.setFixed('P', false, true);
+    a.setMode(0);
+    return a.exists('P') && a.exists('A');
+  };
+
+  const buildSafe = (a, tries = 0) => {
+    a.setErrorDialogsActive(false);
+    const ok = build(a);
+    if (!ok && tries < 15) { setTimeout(() => buildSafe(a, tries + 1), 700); return; }
+    a.setErrorDialogsActive(true);
+    bFold.disabled = false; bBack.disabled = true;
+    say.textContent = '';
+  };
+
+  const animate = (to, done) => {
+    cancelAnimationFrame(raf);
+    const from = api.getValue('t'), t0 = performance.now(), dur = 1400;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / dur), e = k < .5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+      api.setValue('t', from + (to - from) * e);
+      if (k < 1) raf = requestAnimationFrame(step); else done && done();
+    };
+    raf = requestAnimationFrame(step);
+  };
+
+  bFold.addEventListener('click', () => {
+    if (!api) return;
+    bFold.disabled = true; bBack.disabled = true;
+    animate(1, () => {
+      api.setVisible('m', true); api.setVisible('P', true);
+      bBack.disabled = false;
+      say.textContent = '折り目ができた！ 点 P を折り目の上で動かしてみよう。';
+    });
+  });
+  bBack.addEventListener('click', () => {
+    if (!api) return;
+    bBack.disabled = true;
+    animate(0, () => { bFold.disabled = false; say.textContent = '点 P が残ったね。この線と ∠AOB の関係は？'; });
+  });
+  document.getElementById('reset').addEventListener('click', () => {
+    if (!api) return;
+    cancelAnimationFrame(raf);
+    buildSafe(api);
+  });
+
+  window.addEventListener('load', () => {
+    if (typeof GGBApplet === 'undefined') {
+      box.textContent = 'GeoGebra を読み込めませんでした。インターネットに接続して開き直してください。';
+      return;
+    }
+    bFold.disabled = true;
+    new GGBApplet({
+      appName: 'classic', width: box.clientWidth, height: box.clientHeight, language: 'ja',
+      perspective: 'G', showToolBar: false, showMenuBar: false, showAlgebraInput: false,
+      showResetIcon: false, enableRightClick: false, enableLabelDrags: false,
+      enableShiftDragZoom: false, showZoomButtons: false, borderColor: '#ffffff',
+      appletOnLoad: (a) => { api = a; buildSafe(a); }
+    }, true).inject('appbox');
+  });
+}
+</script>
+</body>
+</html>
